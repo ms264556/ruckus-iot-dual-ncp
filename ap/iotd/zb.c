@@ -32,8 +32,15 @@
 #define EP_RETRY_MS      250
 #define EP_RETRY_LOG_AT  8      /* log once this many retries have failed (2 s) */
 #define TXQ_LEN          64     /* NCP frames waiting for the window */
-#define NCPQ_LEN         16     /* host frames waiting for the endpoint to open */
+#define NCPQ_LEN         16     /* host frames waiting for the endpoint to open, or behind a scan */
 #define CLIENT_BUF       (64 * 1024)
+#define SCAN_HOLD_MS     500    /* longest wait for Bluetooth to stop before a scan is sent anyway */
+#define SCAN_MARGIN_MS   3000   /* beyond twice the time a scan should take, it is taken to have ended */
+
+/* EZSP 8 and later: sequence, 2 bytes of frame control (the second's low bits 01: this format), 2 bytes of frame ID. */
+#define EZSP_HEADER        5
+#define EZSP_START_SCAN    0x001A
+#define EZSP_SCAN_COMPLETE 0x001C
 
 struct frame {
     uint8_t len;
@@ -78,6 +85,11 @@ static struct {
     struct frame retx[8];
     uint64_t ack_deadline;
     int timeouts;
+
+    /* A network or energy scan the host asked for. Bluetooth pauses for it: when Bluetooth takes the radio in the
+     * middle, EmberZNet may never finish the scan, and hosts wait for its end without a limit. */
+    uint64_t scan_hold;      /* host frames wait in ncpq for Bluetooth to stop, until this time; 0: none */
+    uint64_t scan_until;     /* Bluetooth is paused until the scan ends, at the latest at this time; 0: none */
     struct ring txq;    /* from NCP, waiting for the window */
     struct ring ncpq;   /* from host, waiting for the endpoint */
 
@@ -189,8 +201,15 @@ static void retransmit(uint64_t now)
     }
 }
 
+static void scan_end(void)
+{
+    Z.scan_hold = Z.scan_until = 0;
+    ble_scan_resume();
+}
+
 static void link_reset(void)
 {
+    scan_end();
     Z.connected = false;
     Z.frm_tx = Z.ack_rx = Z.frm_rx = 0;
     Z.rejecting = false;
@@ -243,6 +262,43 @@ static void ncp_write(const uint8_t *d, size_t n)
     }
 }
 
+static int ezsp_id(const uint8_t *d, size_t n)
+{
+    return n >= EZSP_HEADER && (d[2] & 3) == 1 ? d[3] | (d[4] << 8) : -1;
+}
+
+/* A host frame that starts a scan pauses Bluetooth; true when it has to wait for Bluetooth to stop. */
+static bool scan_must_wait(const uint8_t *d, size_t n, uint64_t now)
+{
+    if (ezsp_id(d, n) != EZSP_START_SCAN || n < EZSP_HEADER + 6) {
+        return false;
+    }
+    /* type(1) channel mask(4) duration exponent(1): each channel takes 2^duration + 1 times 15.36 ms */
+    const uint8_t *p = d + EZSP_HEADER;
+    int channels = __builtin_popcount(p[1] | (p[2] << 8) | (p[3] << 16) | ((unsigned)p[4] << 24));
+    unsigned exponent = p[5] > 14 ? 14 : p[5];
+    Z.scan_until = now + SCAN_HOLD_MS + SCAN_MARGIN_MS + (uint64_t)channels * ((1u << exponent) + 1) * 1536 / 50;
+    ble_scan_pause();
+    if (ble_scan_paused()) {
+        return false;
+    }
+    Z.scan_hold = now + SCAN_HOLD_MS;
+    return true;
+}
+
+/* Sends the queued host frames in order, up to a scan that has to wait. */
+static void host_flush(uint64_t now)
+{
+    bool held = Z.scan_hold != 0; /* the first frame is the scan that waited */
+    Z.scan_hold = 0;
+    struct frame *f;
+    while (Z.ep_state == EP_OPEN && (f = ring_peek(&Z.ncpq)) && (held || !scan_must_wait(f->data, f->len, now))) {
+        held = false;
+        ncp_write(f->data, f->len);
+        ring_pop(&Z.ncpq);
+    }
+}
+
 static void ep_try_open(uint64_t now)
 {
     if (Z.ep_state != EP_OPENING || !link_up() || now < Z.ep_next_try) {
@@ -274,11 +330,7 @@ static void ep_try_open(uint64_t now)
             send_rstack();
         }
     }
-    struct frame *f;
-    while ((f = ring_peek(&Z.ncpq))) {
-        ncp_write(f->data, f->len);
-        ring_pop(&Z.ncpq);
-    }
+    host_flush(now);
 }
 
 static void ep_read(uint64_t now)
@@ -299,6 +351,9 @@ static void ep_read(uint64_t now)
         }
         Z.ncp_frames++;
         log_hex(LVL_DEBUG, "zb: ezsp from ncp", Z.rx, (size_t)n);
+        if (Z.scan_until && ezsp_id(Z.rx, (size_t)n) == EZSP_SCAN_COMPLETE) {
+            scan_end();
+        }
         if ((size_t)n > ASH_MAX_DATA) {
             LOGW("zb: %zd-byte EZSP frame from NCP dropped (limit %d)", n, ASH_MAX_DATA);
             continue;
@@ -413,11 +468,11 @@ static void host_frame(const uint8_t *f, size_t n, uint64_t now)
             } else {
                 memcpy(ezsp, f + 1, len);
                 ash_randomize(ezsp, len);
-                if (Z.ep_state == EP_OPEN) {
-                    ncp_write(ezsp, len);
-                } else {
+                ring_push(&Z.ncpq, ezsp, len);
+                if (Z.ep_state != EP_OPEN) {
                     LOGD("zb: endpoint not open yet, queuing %zu-byte host frame", len);
-                    ring_push(&Z.ncpq, ezsp, len);
+                } else if (!Z.scan_hold) {
+                    host_flush(now);
                 }
             }
             send_ack();
@@ -532,6 +587,16 @@ void zb_tick(uint64_t now)
         client_drop("NCP reset did not complete within 10 s");
     }
     ep_try_open(now);
+    if (Z.scan_hold && (ble_scan_paused() || now >= Z.scan_hold)) {
+        if (!ble_scan_paused()) {
+            LOGW("zb: Bluetooth did not stop within %d ms, scanning anyway", SCAN_HOLD_MS);
+        }
+        host_flush(now);
+    }
+    if (Z.scan_until && now >= Z.scan_until) {
+        LOGW("zb: the radio did not report the end of the host's scan");
+        scan_end();
+    }
     if (Z.cl.fd < 0) {
         uplink_tick(&Z.up, now); /* while a host is connected, no second stream */
     }

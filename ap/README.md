@@ -77,7 +77,7 @@ thread_connect =          # a.b.c.d:port to connect out to and serve one host on
 
 With `thread_ble = yes`, `cpcd` carries both sides of the radio: the RCP (CPC endpoint 12, Spinel interface 2),
 relayed or used by the border router below, and a Bluetooth controller (HCI on endpoint 14). Bluetooth then listens
-for 30 ms in every 100 ms: the two share one radio, and with the scan on all the time Thread never hears its network.
+for 30 ms in every 100 ms, as it does beside Zigbee (see the scan parameters below).
 
 With `thread_border_router = yes` the border router runs on the AP instead of the relay: `iotd` starts
 `otbr-agent` (from `scripts/build-otbr.sh`, `otbr = /writable/data/bin/otbr-agent`) on `thread_uart` with
@@ -153,7 +153,8 @@ The `ble_connect` stream carries the same lines. Up to 16 listener clients, plus
 records, which are counted, so a slow client never stalls the radio or the other clients.
 
 Scanning: active (scan responses are reported), 1M PHY, observation mode (every advertiser),
-interval = window = 100 ms.
+for all of every 100 ms when Bluetooth has the radio to itself. With Zigbee or Thread on, only for
+30 ms of it: they share one radio, and with the scan on all the time neither hears its network.
 
 ## Port 6053: ESPHome Bluetooth proxy
 
@@ -198,6 +199,12 @@ sequence resets it in about 300 ms. This happens when a client connects, and on 
 after EZSP traffic. The Bluetooth NCP restarts too: endpoint 2 is reopened and scanning resumes
 after a gap of about half a second. The Zigbee network is kept in the radio's NVM3 and survives the
 reset, as on a serial coordinator.
+
+**Scans.** When the host starts a network or energy scan (EZSP `startScan`), `iotd` stops the Bluetooth
+scan first and starts it again when the radio reports the end of the scan (or well after it should have
+ended). When Bluetooth takes the radio in the middle of an energy scan, EmberZNet may never finish it,
+and hosts wait for its end without a limit. Home Assistant's ZHA scans this way to choose a new
+network's channel.
 
 When a client disconnects, endpoint 5 is closed. If `cpcd` or the radio restarts while a Zigbee
 client is connected, the client's connection is closed and the host reconnects.

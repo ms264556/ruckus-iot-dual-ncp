@@ -177,6 +177,9 @@ void ble_poll_add(struct pollset *ps);
 void ble_poll_handle(const struct pollset *ps, uint64_t now);
 void ble_link_down(void);
 void ble_shutdown(void);
+void ble_scan_pause(void);   /* stop scanning while Zigbee scans; BGAPI only, there is no Zigbee beside HCI */
+bool ble_scan_paused(void);  /* the radio has answered: nothing is scanning */
+void ble_scan_resume(void);
 
 /* ---- api.c: ESPHome native API (Bluetooth proxy) ---- */
 int api_init(const struct config *c); /* 0 also when api_port is 0 (off) */

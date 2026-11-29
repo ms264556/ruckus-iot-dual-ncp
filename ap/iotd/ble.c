@@ -28,11 +28,15 @@
 #define EVT_SCANNER_EXTENDED_REPORT   0x020500A0u
 
 /* Scan settings: active scanning so scan responses arrive, 1M PHY, observation
- * mode (every advertiser, not only discoverable ones), window == interval so the
- * scanner is always listening. Units of 0.625 ms. */
+ * mode (every advertiser, not only discoverable ones). Units of 0.625 ms.
+ * Bluetooth alone always listens (window == interval). Zigbee or Thread beside it
+ * shares the one 2.4 GHz front end, time-sliced by the RAIL scheduler: a scan that
+ * never pauses leaves the 802.15.4 side no time to receive, so it hears nobody.
+ * Then the window is 30 ms in every 100 ms. */
 #define SCAN_MODE_ACTIVE      1
 #define SCAN_INTERVAL         0x00A0  /* 100 ms */
-#define SCAN_WINDOW           0x00A0
+#define SCAN_WINDOW_ALONE     0x00A0
+#define SCAN_WINDOW_SHARED    0x0030
 #define SCAN_PHY_1M           1
 #define SCAN_DISCOVER_OBSERVE 2
 
@@ -58,10 +62,6 @@
 #define HCI_LE_EXT_ADVERTISING_REPORT 0x0D
 #define HCI_STATUS_UNKNOWN_COMMAND  0x01
 #define HCI_COMMAND_TIMEOUT_MS      2000
-/* The radio is shared with Thread (one 2.4 GHz front end, time-sliced by the RAIL scheduler): scanning all the time,
- * as the BGAPI path does beside Zigbee, leaves the 802.15.4 side no time to receive and the border router never hears
- * its network. 30 ms in every 100 ms. */
-#define HCI_SCAN_WINDOW             0x0030
 
 #define MAX_CLIENTS      16
 #define CLIENT_BUF       (128 * 1024)
@@ -84,6 +84,9 @@ static struct {
     bool ep_failure_logged;
     uint64_t stats_at;
     unsigned long adverts, legacy, extended, boots, events_other, dropped;
+    uint16_t scan_window;        /* SCAN_WINDOW_* */
+    bool scan_paused;            /* ble_scan_pause: no scan is set up until ble_scan_resume */
+    int stops_pending;           /* scanner_stop commands the radio has not answered */
     bool hci;                    /* thread_ble: HCI on endpoint 14 instead of BGAPI on endpoint 2 */
     int hci_step;                /* index into the set-up sequence; -1: scanning (or not started) */
     bool hci_legacy;             /* the controller refused the extended scan commands */
@@ -123,16 +126,52 @@ static int bgapi_send(uint32_t id, const uint8_t *payload, size_t len)
     return 0;
 }
 
+static void scan_stop(void)
+{
+    if (bgapi_send(CMD_SCANNER_STOP, NULL, 0) == 0) {
+        B.stops_pending++;
+    }
+}
+
 static void scan_setup(void)
 {
+    if (B.scan_paused) {
+        return;
+    }
     LOGI("ble: configuring scanner: active, 1M PHY, interval %u window %u (x0.625 ms), observation",
-         SCAN_INTERVAL, SCAN_WINDOW);
+         SCAN_INTERVAL, B.scan_window);
     bgapi_send(CMD_SYSTEM_GET_VERSION, NULL, 0);
-    bgapi_send(CMD_SCANNER_STOP, NULL, 0); /* harmless if not scanning */
-    uint8_t p[5] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, SCAN_WINDOW & 0xFF, SCAN_WINDOW >> 8 };
+    scan_stop(); /* harmless if not scanning */
+    uint8_t p[5] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8,
+                     B.scan_window & 0xFF, B.scan_window >> 8 };
     bgapi_send(CMD_SCANNER_SET_PARAMETERS, p, sizeof(p));
     uint8_t s[2] = { SCAN_PHY_1M, SCAN_DISCOVER_OBSERVE };
     bgapi_send(CMD_SCANNER_START, s, sizeof(s));
+}
+
+void ble_scan_pause(void)
+{
+    if (B.scan_paused || B.hci || !B.ep_open) {
+        return;
+    }
+    B.scan_paused = true;
+    scan_stop();
+}
+
+bool ble_scan_paused(void)
+{
+    return !B.ep_open || B.stops_pending == 0;
+}
+
+void ble_scan_resume(void)
+{
+    if (!B.scan_paused) {
+        return;
+    }
+    B.scan_paused = false;
+    if (B.ep_open) {
+        scan_setup();
+    }
 }
 
 static int hci_send(uint16_t op, const uint8_t *payload, size_t len)
@@ -164,8 +203,8 @@ static void put_le64(uint8_t *p, uint64_t v)
 }
 
 /* The HCI set-up sequence, the same scan as the BGAPI path: reset, events (LE Meta; the LE advertising and extended
- * advertising reports), the controller's address for the log, then active scanning on 1M with window == interval and
- * no duplicate filtering, extended where the controller has it. */
+ * advertising reports), the controller's address for the log, then active scanning on 1M without duplicate
+ * filtering, extended where the controller has it. */
 static void hci_send_step(uint64_t now)
 {
     uint8_t p[16];
@@ -191,14 +230,14 @@ static void hci_send_step(uint64_t now)
     case 4:
         if (B.hci_legacy) {
             op = HCI_LE_SET_SCAN_PARAMETERS;
-            uint8_t q[7] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, HCI_SCAN_WINDOW & 0xFF,
-                             HCI_SCAN_WINDOW >> 8, 0 /* own address public */, 0 /* accept all */ };
+            uint8_t q[7] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, B.scan_window & 0xFF,
+                             B.scan_window >> 8, 0 /* own address public */, 0 /* accept all */ };
             memcpy(p, q, sizeof(q));
             n = sizeof(q);
         } else {
             op = HCI_LE_SET_EXT_SCAN_PARAMETERS;
             uint8_t q[8] = { 0 /* own address public */, 0 /* accept all */, 0x01 /* 1M */, SCAN_MODE_ACTIVE,
-                             SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, HCI_SCAN_WINDOW & 0xFF, HCI_SCAN_WINDOW >> 8 };
+                             SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, B.scan_window & 0xFF, B.scan_window >> 8 };
             memcpy(p, q, sizeof(q));
             n = sizeof(q);
         }
@@ -229,7 +268,7 @@ static void hci_send_step(uint64_t now)
 static void hci_setup(uint64_t now)
 {
     LOGI("ble: configuring the HCI controller: active scanning, 1M PHY, interval %u window %u (x0.625 ms)",
-         SCAN_INTERVAL, HCI_SCAN_WINDOW);
+         SCAN_INTERVAL, B.scan_window);
     B.hci_step = 0;
     B.hci_legacy = false;
     hci_send_step(now);
@@ -293,6 +332,7 @@ static void ep_try_open(uint64_t now)
     }
     B.ep_fd = fd;
     B.ep_open = true;
+    B.stops_pending = 0;
     B.ep_failure_logged = false;
     B.ep_generation = link_generation();
     LOGI("ble: endpoint %d open (fd %d)", id, fd);
@@ -307,6 +347,7 @@ int ble_init(const struct config *c)
 {
     memset(&B, 0, sizeof(B));
     B.hci = c->thread_enabled && c->thread_ble;
+    B.scan_window = c->zigbee_enabled || c->thread_enabled ? SCAN_WINDOW_SHARED : SCAN_WINDOW_ALONE;
     B.hci_step = -1;
     B.ep_fd = -1;
     B.listen_idx = -1;
@@ -417,6 +458,7 @@ static void handle_message(uint64_t now, uint32_t id, const uint8_t *p, size_t l
         } else {
             LOGI("ble: system_boot");
         }
+        B.stops_pending = 0;
         scan_setup();
         break;
     case EVT_SCANNER_LEGACY_REPORT:
@@ -454,6 +496,9 @@ static void handle_message(uint64_t now, uint32_t id, const uint8_t *p, size_t l
         unsigned st = len >= 2 ? (unsigned)(p[0] | (p[1] << 8)) : 0xFFFF;
         const char *what = id == CMD_SCANNER_START ? "scanner_start"
                            : id == CMD_SCANNER_STOP ? "scanner_stop" : "scanner_set_parameters";
+        if (id == CMD_SCANNER_STOP && B.stops_pending > 0) {
+            B.stops_pending--;
+        }
         if (st == 0) {
             LOGI("ble: %s ok", what);
         } else if (id == CMD_SCANNER_STOP) {
