@@ -22,6 +22,8 @@ int cpc_deinit(cpc_handle_t *handle);
 #define IOTD_CPCD_LOG        "/tmp/cpcd.log"
 #define IOTD_DEFAULT_CONF    "/writable/data/iotd.conf"
 #define IOTD_BLE_ENDPOINT    2   /* SL_CPC_ENDPOINT_BLUETOOTH */
+#define IOTD_BLE_HCI_ENDPOINT 14 /* SL_CPC_ENDPOINT_BLUETOOTH_RCP: HCI, on the ot-rcp-ble image */
+#define IOTD_RCP_BLE_IID     2   /* OpenThread's Spinel interface on that image (1 is Zigbee's) */
 #define IOTD_ZB_ENDPOINT     5   /* SL_CPC_ENDPOINT_ZIGBEE */
 
 /* ---- log.c ---- */
@@ -84,6 +86,9 @@ struct config {
     /* With thread_border_router, the border router runs on this AP (otbr.c): otbr-agent on thread_uart, with
      * thread_infra as its infrastructure link, instead of the relay. */
     bool thread_border_router;
+    /* With thread_ble, the radio runs the ot-rcp-ble image, whose Bluetooth controller (HCI) ble.c drives beside the
+     * RCP. It implies thread_cpc, with thread_cpc_iid IOTD_RCP_BLE_IID. Zigbee stays off. */
+    bool thread_ble;
     char thread_infra[16];
     char otbr_path[256];
     char mdnsd_path[256];   /* the border router's mDNS responder (border agent, SRP advertising proxy) */
@@ -206,6 +211,7 @@ int thread_init(const struct config *c);
 void thread_tick(uint64_t now);
 void thread_poll_add(struct pollset *ps);
 void thread_poll_handle(const struct pollset *ps, uint64_t now);
+void thread_link_down(void);
 void thread_shutdown(void);
 
 /* ---- otbr.c ---- */

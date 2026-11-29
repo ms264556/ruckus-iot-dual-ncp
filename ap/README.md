@@ -8,7 +8,7 @@ NCP on CPC endpoint 5, one UART through `cpcd`) into these services:
 | **6638** | EZSP in ASH framing, the same protocol a serial EZSP coordinator speaks | Home Assistant ZHA (bellows), zigbee2mqtt (`ember`), other EZSP hosts; limited to `zigbee_allow`, or reached through one outbound stream instead (`zigbee_connect`) |
 | **6639** | Bluetooth advertisements, newline-delimited JSON | any client; or streamed out to one address instead (`ble_connect`) |
 | **6053** | An ESPHome Bluetooth proxy: the ESPHome native API with Noise encryption, announced over mDNS (`api_port`) | Home Assistant's ESPHome integration, as for an ESPHome device with `api: encryption: key:` |
-| **6640** | Thread mode only (`thread = yes`, the radio running the `ot-rcp` image): the radio's UART, Spinel in HDLC-lite framing, relayed byte for byte | one Thread border router (otbr-agent through socat); limited to `thread_allow`, or reached through one outbound stream instead (`thread_connect`) |
+| **6640** | Thread mode only (`thread = yes`, the radio running an `ot-rcp` or `ot-rcp-ble` image): the radio, Spinel in HDLC-lite framing (a UART radio on the `ot-rcp` image is relayed byte for byte) | one Thread border router (otbr-agent through socat); limited to `thread_allow`, or reached through one outbound stream instead (`thread_connect`) |
 
 It also supervises `cpcd` and reconnects when the radio or `cpcd` restarts. It is one static
 ARMv7 binary with no dependencies beyond the statically linked `libcpc`.
@@ -64,15 +64,20 @@ fresh connection after 1 s. With `zigbee_port = 0` as well, the AP has no Zigbee
 Every outbound connection starts with one hello line, `iotd ble 1`, `iotd zigbee 1` or `iotd thread 1`,
 so the streams can share one destination and the receiving end knows which is which.
 
-Thread mode replaces all of the above when the radio runs the Thread image:
+Thread mode replaces Zigbee, and Bluetooth too unless the radio runs the `ot-rcp-ble` image:
 
 ```
-thread = no               # yes: no cpcd, ble or zigbee; the radio's UART is relayed instead
+thread = no               # yes: no zigbee; the radio is relayed instead (without thread_ble or thread_cpc, no cpcd)
+thread_ble = no           # yes: the ot-rcp-ble image; ble and its settings above apply beside Thread
 thread_uart = /dev/ttyMSM1
 thread_port = 6640        # 0: no listener
 thread_allow =            # IPv4 addresses or networks the listener accepts; empty: anyone
 thread_connect =          # a.b.c.d:port to connect out to and serve one host on; empty: none
 ```
+
+With `thread_ble = yes`, `cpcd` carries both sides of the radio: the RCP (CPC endpoint 12, Spinel interface 2),
+relayed or used by the border router below, and a Bluetooth controller (HCI on endpoint 14). Bluetooth then listens
+for 30 ms in every 100 ms: the two share one radio, and with the scan on all the time Thread never hears its network.
 
 With `thread_border_router = yes` the border router runs on the AP instead of the relay: `iotd` starts
 `otbr-agent` (from `scripts/build-otbr.sh`, `otbr = /writable/data/bin/otbr-agent`) on `thread_uart` with
@@ -104,7 +109,7 @@ api_allow = 192.168.1.10            # IPv4 addresses or networks that may connec
 api_mdns = yes                      # announce _esphomelib._tcp
 ```
 
-Fixed: `cpcd` instance `cpcd_0`, endpoints 2 and 5, bind address 0.0.0.0, `cpcd` output in
+Fixed: `cpcd` instance `cpcd_0`, endpoints 2 and 5 (12 and 14 with `thread_ble`), bind address 0.0.0.0, `cpcd` output in
 `/tmp/cpcd.log`, and the scan parameters below.
 
 ## Running

@@ -1,4 +1,5 @@
-/* Bluetooth: BGAPI over CPC endpoint 2, advertisements out as newline-delimited JSON.
+/* Bluetooth: BGAPI over CPC endpoint 2 (or HCI over endpoint 14 with thread_ble), advertisements out as
+ * newline-delimited JSON.
  *
  * BGAPI framing (little-endian 4-byte header, then payload):
  *   byte 0: msg_type (0x00 command/response, 0x80 event) | device_type 0x20 | len bits 10..8
@@ -35,6 +36,33 @@
 #define SCAN_PHY_1M           1
 #define SCAN_DISCOVER_OBSERVE 2
 
+/* HCI (the ot-rcp-ble image's Bluetooth controller on CPC endpoint 14): one H4 packet per CPC frame, the packet type
+ * byte first. The controller is set up one command at a time, each sent after the previous one completed. */
+#define H4_COMMAND 0x01
+#define H4_ACL     0x02
+#define H4_EVENT   0x04
+#define HCI_OP(ogf, ocf)            ((uint16_t)((ogf) << 10 | (ocf)))
+#define HCI_RESET                   HCI_OP(0x03, 0x0003)
+#define HCI_SET_EVENT_MASK          HCI_OP(0x03, 0x0001)
+#define HCI_READ_BD_ADDR            HCI_OP(0x04, 0x0009)
+#define HCI_LE_SET_EVENT_MASK       HCI_OP(0x08, 0x0001)
+#define HCI_LE_SET_SCAN_PARAMETERS  HCI_OP(0x08, 0x000B)
+#define HCI_LE_SET_SCAN_ENABLE      HCI_OP(0x08, 0x000C)
+#define HCI_LE_SET_EXT_SCAN_PARAMETERS HCI_OP(0x08, 0x0041)
+#define HCI_LE_SET_EXT_SCAN_ENABLE  HCI_OP(0x08, 0x0042)
+#define HCI_EVT_COMMAND_COMPLETE    0x0E
+#define HCI_EVT_COMMAND_STATUS      0x0F
+#define HCI_EVT_HARDWARE_ERROR      0x10
+#define HCI_EVT_LE_META             0x3E
+#define HCI_LE_ADVERTISING_REPORT   0x02
+#define HCI_LE_EXT_ADVERTISING_REPORT 0x0D
+#define HCI_STATUS_UNKNOWN_COMMAND  0x01
+#define HCI_COMMAND_TIMEOUT_MS      2000
+/* The radio is shared with Thread (one 2.4 GHz front end, time-sliced by the RAIL scheduler): scanning all the time,
+ * as the BGAPI path does beside Zigbee, leaves the 802.15.4 side no time to receive and the border router never hears
+ * its network. 30 ms in every 100 ms. */
+#define HCI_SCAN_WINDOW             0x0030
+
 #define MAX_CLIENTS      16
 #define CLIENT_BUF       (128 * 1024)
 #define EP_RETRY_MS      500
@@ -56,6 +84,11 @@ static struct {
     bool ep_failure_logged;
     uint64_t stats_at;
     unsigned long adverts, legacy, extended, boots, events_other, dropped;
+    bool hci;                    /* thread_ble: HCI on endpoint 14 instead of BGAPI on endpoint 2 */
+    int hci_step;                /* index into the set-up sequence; -1: scanning (or not started) */
+    bool hci_legacy;             /* the controller refused the extended scan commands */
+    uint16_t hci_pending;        /* opcode awaiting its completion; 0: none */
+    uint64_t hci_sent_at;
     uint8_t rx[SL_CPC_READ_MINIMUM_SIZE];
 } B;
 
@@ -102,6 +135,138 @@ static void scan_setup(void)
     bgapi_send(CMD_SCANNER_START, s, sizeof(s));
 }
 
+static int hci_send(uint16_t op, const uint8_t *payload, size_t len)
+{
+    uint8_t buf[4 + 16];
+    if (len > 16) {
+        return -1;
+    }
+    buf[0] = H4_COMMAND;
+    buf[1] = (uint8_t)op;
+    buf[2] = (uint8_t)(op >> 8);
+    buf[3] = (uint8_t)len;
+    memcpy(buf + 4, payload, len);
+    ssize_t w = cpc_write_endpoint(B.ep, buf, 4 + len, CPC_ENDPOINT_WRITE_FLAG_NONE);
+    if (w != (ssize_t)(4 + len)) {
+        LOGE("ble: cpc_write_endpoint: %zd", w);
+        link_request_down("ble write failed");
+        return -1;
+    }
+    log_hex(LVL_DEBUG, "ble: hci tx", buf, 4 + len);
+    return 0;
+}
+
+static void put_le64(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; i++) {
+        p[i] = (uint8_t)(v >> (8 * i));
+    }
+}
+
+/* The HCI set-up sequence, the same scan as the BGAPI path: reset, events (LE Meta; the LE advertising and extended
+ * advertising reports), the controller's address for the log, then active scanning on 1M with window == interval and
+ * no duplicate filtering, extended where the controller has it. */
+static void hci_send_step(uint64_t now)
+{
+    uint8_t p[16];
+    size_t n = 0;
+    uint16_t op;
+    switch (B.hci_step) {
+    case 0:
+        op = HCI_RESET;
+        break;
+    case 1:
+        op = HCI_SET_EVENT_MASK;
+        put_le64(p, 0x20001FFFFFFFFFFFull); /* the default mask plus bit 61, LE Meta */
+        n = 8;
+        break;
+    case 2:
+        op = HCI_LE_SET_EVENT_MASK;
+        put_le64(p, (1u << (HCI_LE_ADVERTISING_REPORT - 1)) | (1u << (HCI_LE_EXT_ADVERTISING_REPORT - 1)));
+        n = 8;
+        break;
+    case 3:
+        op = HCI_READ_BD_ADDR;
+        break;
+    case 4:
+        if (B.hci_legacy) {
+            op = HCI_LE_SET_SCAN_PARAMETERS;
+            uint8_t q[7] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, HCI_SCAN_WINDOW & 0xFF,
+                             HCI_SCAN_WINDOW >> 8, 0 /* own address public */, 0 /* accept all */ };
+            memcpy(p, q, sizeof(q));
+            n = sizeof(q);
+        } else {
+            op = HCI_LE_SET_EXT_SCAN_PARAMETERS;
+            uint8_t q[8] = { 0 /* own address public */, 0 /* accept all */, 0x01 /* 1M */, SCAN_MODE_ACTIVE,
+                             SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8, HCI_SCAN_WINDOW & 0xFF, HCI_SCAN_WINDOW >> 8 };
+            memcpy(p, q, sizeof(q));
+            n = sizeof(q);
+        }
+        break;
+    case 5:
+        if (B.hci_legacy) {
+            op = HCI_LE_SET_SCAN_ENABLE;
+            uint8_t q[2] = { 1, 0 /* report duplicates */ };
+            memcpy(p, q, sizeof(q));
+            n = sizeof(q);
+        } else {
+            op = HCI_LE_SET_EXT_SCAN_ENABLE;
+            uint8_t q[6] = { 1, 0 /* report duplicates */, 0, 0 /* no duration */, 0, 0 /* no period */ };
+            memcpy(p, q, sizeof(q));
+            n = sizeof(q);
+        }
+        break;
+    default:
+        B.hci_step = -1;
+        B.hci_pending = 0;
+        return;
+    }
+    B.hci_pending = op;
+    B.hci_sent_at = now;
+    hci_send(op, p, n);
+}
+
+static void hci_setup(uint64_t now)
+{
+    LOGI("ble: configuring the HCI controller: active scanning, 1M PHY, interval %u window %u (x0.625 ms)",
+         SCAN_INTERVAL, HCI_SCAN_WINDOW);
+    B.hci_step = 0;
+    B.hci_legacy = false;
+    hci_send_step(now);
+}
+
+/* The completion (or failed status) of the pending set-up command. */
+static void hci_completed(uint64_t now, uint16_t op, unsigned status, const uint8_t *rp, size_t rlen)
+{
+    if (op != B.hci_pending || B.hci_step < 0) {
+        return;
+    }
+    B.hci_pending = 0;
+    if (status != 0) {
+        if (B.hci_step == 4 && !B.hci_legacy && status == HCI_STATUS_UNKNOWN_COMMAND) {
+            LOGI("ble: no extended scanning in this controller, scanning with the legacy commands");
+            B.hci_legacy = true;
+            hci_send_step(now);
+            return;
+        }
+        if (B.hci_step >= 4) {
+            LOGE("ble: HCI command 0x%04x failed with status 0x%02x: not scanning", op, status);
+            B.hci_step = -1;
+            return;
+        }
+        LOGW("ble: HCI command 0x%04x failed with status 0x%02x", op, status);
+    } else if (op == HCI_READ_BD_ADDR && rlen >= 6) {
+        LOGI("ble: HCI controller address %02x:%02x:%02x:%02x:%02x:%02x", rp[5], rp[4], rp[3], rp[2], rp[1], rp[0]);
+    }
+    if (B.hci_step == 5) {
+        LOGI("ble: scanning (%s HCI scan)", B.hci_legacy ? "legacy" : "extended");
+        B.hci_step = -1;
+        return;
+    }
+    B.hci_step++;
+    hci_send_step(now);
+}
+
 static void ep_close(void)
 {
     if (B.ep_open) {
@@ -116,10 +281,11 @@ static void ep_try_open(uint64_t now)
     if (B.ep_open || !link_up() || now < B.ep_next_try) {
         return;
     }
-    int fd = cpc_open_endpoint(link_handle(), &B.ep, IOTD_BLE_ENDPOINT, 1);
+    int id = B.hci ? IOTD_BLE_HCI_ENDPOINT : IOTD_BLE_ENDPOINT;
+    int fd = cpc_open_endpoint(link_handle(), &B.ep, (uint8_t)id, 1);
     if (fd < 0) {
         if (!B.ep_failure_logged) {
-            LOGI("ble: open endpoint %d failed: %d, retrying", IOTD_BLE_ENDPOINT, fd);
+            LOGI("ble: open endpoint %d failed: %d, retrying", id, fd);
             B.ep_failure_logged = true;
         }
         B.ep_next_try = now + EP_RETRY_MS;
@@ -129,13 +295,19 @@ static void ep_try_open(uint64_t now)
     B.ep_open = true;
     B.ep_failure_logged = false;
     B.ep_generation = link_generation();
-    LOGI("ble: endpoint %d open (fd %d)", IOTD_BLE_ENDPOINT, fd);
-    scan_setup();
+    LOGI("ble: endpoint %d open (fd %d)", id, fd);
+    if (B.hci) {
+        hci_setup(now);
+    } else {
+        scan_setup();
+    }
 }
 
 int ble_init(const struct config *c)
 {
     memset(&B, 0, sizeof(B));
+    B.hci = c->thread_enabled && c->thread_ble;
+    B.hci_step = -1;
     B.ep_fd = -1;
     B.listen_idx = -1;
     B.ep_idx = -1;
@@ -298,6 +470,119 @@ static void handle_message(uint64_t now, uint32_t id, const uint8_t *p, size_t l
     }
 }
 
+/* HCI address types (public, random, public identity, random identity) as the BGAPI path's: 0 public, else random. */
+static uint8_t hci_addr_type(uint8_t t)
+{
+    return t == 0xFF ? 255 : (t == 0 || t == 2) ? 0 : 1;
+}
+
+/* LE Extended Advertising Report: per report event_type(2) address_type(1) address(6) primary_phy(1)
+ * secondary_phy(1) sid(1) tx_power(1) rssi(1) periodic_interval(2) direct_address_type(1) direct_address(6)
+ * data_length(1) data. Event type bits 0..3 are connectable, scannable, directed, scan response (the BGAPI flags),
+ * bit 4 a legacy PDU, bits 5..6 the data status. */
+static void hci_ext_reports(uint64_t now, const uint8_t *p, size_t len)
+{
+    size_t off = 1;
+    for (unsigned i = 0, n = len ? p[0] : 0; i < n; i++) {
+        if (off + 24 > len || off + 24 + p[off + 23] > len) {
+            LOGW("ble: short extended advertising report (%zu bytes)", len);
+            return;
+        }
+        const uint8_t *r = p + off;
+        unsigned et = r[0] | (r[1] << 8);
+        bool extended = !(et & 0x10);
+        if (extended) {
+            B.extended++;
+        } else {
+            B.legacy++;
+        }
+        emit_record(now, (uint8_t)(et & 0x0F), r + 3, hci_addr_type(r[2]), (int8_t)r[13], 0, extended, (int8_t)r[12],
+                    (int)((et >> 5) & 3), r + 24, r[23]);
+        off += 24u + r[23];
+    }
+}
+
+/* LE Advertising Report (legacy scanning): the reports' fields as arrays, event_type[n] address_type[n] address[n]
+ * data_length[n] data[...] rssi[n]. */
+static void hci_legacy_reports(uint64_t now, const uint8_t *p, size_t len)
+{
+    static const uint8_t flags[5] = { 0x03, 0x05, 0x02, 0x00, 0x08 }; /* ADV_IND, DIRECT_IND, SCAN_IND, NONCONN, SCAN_RSP */
+    size_t n = len ? p[0] : 0;
+    if (len < 1 + 9 * n) {
+        LOGW("ble: short advertising report (%zu bytes)", len);
+        return;
+    }
+    const uint8_t *et = p + 1, *at = et + n, *addr = at + n, *dl = addr + 6 * n, *data = dl + n;
+    size_t total = 0;
+    for (size_t i = 0; i < n; i++) {
+        total += dl[i];
+    }
+    if (len < 1 + 10 * n + total) {
+        LOGW("ble: short advertising report (%zu bytes)", len);
+        return;
+    }
+    const uint8_t *rssi = data + total;
+    for (size_t i = 0; i < n; i++) {
+        B.legacy++;
+        emit_record(now, et[i] < 5 ? flags[et[i]] : 0, addr + 6 * i, hci_addr_type(at[i]), (int8_t)rssi[i], 0, false,
+                    0, 0, data, dl[i]);
+        data += dl[i];
+    }
+}
+
+static void hci_event(uint64_t now, uint8_t code, const uint8_t *p, size_t len)
+{
+    switch (code) {
+    case HCI_EVT_COMMAND_COMPLETE:
+        /* num_hci_command_packets(1) opcode(2) return parameters (status first) */
+        if (len >= 4) {
+            hci_completed(now, (uint16_t)(p[1] | (p[2] << 8)), p[3], p + 4, len - 4);
+        }
+        break;
+    case HCI_EVT_COMMAND_STATUS:
+        /* status(1) num_hci_command_packets(1) opcode(2): only a failure ends a command we wait on */
+        if (len >= 4 && p[0] != 0) {
+            hci_completed(now, (uint16_t)(p[2] | (p[3] << 8)), p[0], NULL, 0);
+        }
+        break;
+    case HCI_EVT_HARDWARE_ERROR:
+        B.boots++;
+        LOGW("ble: HCI hardware error 0x%02x, setting the controller up again", len ? p[0] : 0);
+        hci_setup(now);
+        break;
+    case HCI_EVT_LE_META:
+        if (len >= 1 && p[0] == HCI_LE_EXT_ADVERTISING_REPORT) {
+            hci_ext_reports(now, p + 1, len - 1);
+        } else if (len >= 1 && p[0] == HCI_LE_ADVERTISING_REPORT) {
+            hci_legacy_reports(now, p + 1, len - 1);
+        } else {
+            B.events_other++;
+            LOGD("ble: LE meta subevent 0x%02x len %zu", len ? p[0] : 0, len);
+        }
+        break;
+    default:
+        B.events_other++;
+        LOGD("ble: HCI event 0x%02x len %zu", code, len);
+        break;
+    }
+}
+
+static void hci_frames(uint64_t now, const uint8_t *b, size_t n)
+{
+    size_t off = 0;
+    while (off < n) {
+        if (b[off] == H4_EVENT && off + 3 <= n && off + 3 + b[off + 2] <= n) {
+            hci_event(now, b[off + 1], b + off + 3, b[off + 2]);
+            off += 3u + b[off + 2];
+        } else if (b[off] == H4_ACL && off + 5 <= n) {
+            off += 5u + (b[off + 3] | (b[off + 4] << 8)); /* no connections are made: nothing to read in one */
+        } else {
+            LOGW("ble: unexpected HCI data (type 0x%02x, %zu bytes left)", b[off], n - off);
+            return;
+        }
+    }
+}
+
 static void ep_read(uint64_t now)
 {
     for (int burst = 0; burst < 32; burst++) {
@@ -315,6 +600,10 @@ static void ep_read(uint64_t now)
             return;
         }
         log_hex(LVL_DEBUG, "ble: rx", B.rx, (size_t)n);
+        if (B.hci) {
+            hci_frames(now, B.rx, (size_t)n);
+            continue;
+        }
         size_t off = 0;
         while (off + 4 <= (size_t)n) {
             uint32_t hdr = (uint32_t)B.rx[off] | ((uint32_t)B.rx[off + 1] << 8) | ((uint32_t)B.rx[off + 2] << 16) |
@@ -336,6 +625,11 @@ void ble_tick(uint64_t now)
         ep_close(); /* handle belongs to a previous cpc_init */
     }
     ep_try_open(now);
+    if (B.ep_open && B.hci_pending && now - B.hci_sent_at >= HCI_COMMAND_TIMEOUT_MS) {
+        LOGW("ble: HCI command 0x%04x not completed in %d ms, setting the controller up again", B.hci_pending,
+             HCI_COMMAND_TIMEOUT_MS);
+        hci_setup(now);
+    }
     uplink_tick(&B.up, now);
     if (B.stats_at == 0) {
         B.stats_at = now;

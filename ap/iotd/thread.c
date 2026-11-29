@@ -487,6 +487,14 @@ void thread_poll_handle(const struct pollset *ps, uint64_t now)
     }
 }
 
+/* Called before cpc_deinit: the endpoint belongs to the connection that is going away. */
+void thread_link_down(void)
+{
+    if (C.on) {
+        cpc_ep_close("cpcd link down");
+    }
+}
+
 void thread_shutdown(void)
 {
     client_drop("shutdown");

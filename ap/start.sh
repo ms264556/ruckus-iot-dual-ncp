@@ -18,10 +18,11 @@
 BIN=/writable/data/bin
 LOG=/tmp/iotd.log
 
-for pid in $(ps | grep '[r]ksiot_gw_base' | awk '{print $1}'); do
-    echo "stopping vendor supervisor rksiot_gw_base pid $pid (SIGSTOP)"
-    kill -STOP "$pid"
-done
+# killall goes by process name. A search of ps output would also find, and suspend,
+# any shell whose command line mentions the supervisor.
+if killall -STOP rksiot_gw_base 2>/dev/null; then
+    echo "stopped vendor supervisor rksiot_gw_base (SIGSTOP)"
+fi
 killall -9 rksiot_gw rksiot_ble rksiot_zb 2>/dev/null
 killall iotd 2>/dev/null
 sleep 1

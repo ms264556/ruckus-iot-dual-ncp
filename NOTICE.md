@@ -35,6 +35,7 @@ release carries them next to the binaries.
 |---|---|---|
 | `dual-ncp-gsdk4.4.0-efr32mg21.gbl`, `dual-ncp-gsdk4.4.0-efr32mg12.gbl` | GSDK 4.4.0 Zigbee NCP + Bluetooth NCP (`scripts/build-firmware.sh`) | Silicon Labs MSLA (Zigbee, Bluetooth host, NVM3 and other GSDK libraries and sources), Zlib (RAIL, Bluetooth link layer, most GSDK platform sources), Apache-2.0 (Mbed TLS 3.5.0, a CMSIS-RTOS2 source), MIT (printf), newlib-nano and libgcc from the Arm GNU Toolchain |
 | `ot-rcp-gsdk4.4.0-efr32mg21.gbl`, `ot-rcp-gsdk4.4.0-efr32mg12.gbl` | GSDK 4.4.0 OpenThread RCP sample (`scripts/build-thread.sh`) | BSD-3-Clause (OpenThread, GSDK's OpenThread platform layer), Silicon Labs MSLA (`libsl_openthread_*`, NVM3, a few GSDK sources), Zlib (RAIL, most GSDK platform sources), Apache-2.0 (Mbed TLS 3.5.0), newlib-nano and libgcc from the Arm GNU Toolchain |
+| `ot-rcp-ble-gsdk4.4.0-efr32mg21.gbl`, `ot-rcp-ble-gsdk4.4.0-efr32mg12.gbl`, `ot-rcp-ble-gsdk4.4.0-efr32mg21spi.gbl` | GSDK 4.4.0 OpenThread RCP + Bluetooth controller samples (`scripts/build-thread.sh`) | as the `ot-rcp` images, plus Zlib (Bluetooth link layer), MIT (FreeRTOS kernel 10.4.3) and Apache-2.0 (its CMSIS-RTOS2 wrapper) |
 | `otbr-agent` | ot-br-posix and OpenThread from GSDK 4.4.0 (`scripts/build-otbr.sh`) | BSD-3-Clause (ot-br-posix, OpenThread), BSD-3-Clause (mDNSResponder `dns_sd` client), MIT (cJSON, http-parser), Apache-2.0 (Mbed TLS 2.28.0), Silicon Labs MSLA (`libcpc`), LGPL-2.1-or-later (glibc), GPL-3.0 with the GCC Runtime Library Exception (libstdc++, libgcc) |
 | `ot-ctl` | OpenThread from GSDK 4.4.0 (`scripts/build-otbr.sh`) | BSD-3-Clause (OpenThread), LGPL-2.1-or-later (glibc), GPL-3.0 with the GCC Runtime Library Exception (libgcc) |
 | `mdnsd` | mDNSResponder 1790.80.10 (`scripts/build-otbr.sh`) | Apache-2.0 (daemon), BSD-3-Clause (`dnssd_ipc.c`), LGPL-2.1-or-later (glibc), GPL-3.0 with the GCC Runtime Library Exception (libgcc) |
@@ -108,6 +109,9 @@ their `NOTICE` files.
   GSDK's `protocol/openthread/sample-apps/ot-ncp/ot-rcp` sample with the generated-project changes
   that script lists. Besides OpenThread and GSDK's OpenThread platform layer (BSD-3-Clause), they
   contain Silicon Labs software under the MSLA and Zlib licences (see above) and Mbed TLS (below).
+* `ot-rcp-ble-*.gbl` (`scripts/build-thread.sh`): GSDK's `rcp-uart-802154-blehci` sample, or
+  `rcp-spi-802154-blehci` for `mg21spi`, from the same folder, with the same kind of changes. Besides
+  what the `ot-rcp` images contain, they have Silicon Labs' Bluetooth controller and FreeRTOS (below).
 
 ## mDNSResponder
 
@@ -134,6 +138,8 @@ applies ot-br-posix's `third_party/mDNSResponder/*.patch` and
 | Mbed TLS | 2.28.0 (OpenThread's `third_party/mbedtls`) | `otbr-agent` | Apache-2.0, `licenses/Apache-2.0.txt` |
 | Mbed TLS | 3.5.0 (GSDK's `util/third_party/mbedtls`) | `dual-ncp-*.gbl`, `ot-rcp-*.gbl` | Apache-2.0, `licenses/Apache-2.0.txt` |
 | printf (Marco Paland) | GSDK 4.4.0's `util/third_party/printf` | `dual-ncp-*.gbl` | MIT, `licenses/printf-LICENSE.txt` |
+| FreeRTOS kernel (Amazon.com, Inc. or its affiliates) | 10.4.3 (GSDK's `util/third_party/freertos`) | `ot-rcp-ble-*.gbl` | MIT, `licenses/FreeRTOS-LICENSE.txt` |
+| CMSIS-RTOS2 wrapper for FreeRTOS (Arm Limited) | GSDK 4.4.0's `util/third_party/freertos/cmsis` | `ot-rcp-ble-*.gbl` | Apache-2.0, `licenses/Apache-2.0.txt` |
 | newlib-nano and libgcc | Arm GNU Toolchain 12.2.rel1 | `dual-ncp-*.gbl`, `ot-rcp-*.gbl` | newlib: the BSD-style licences in its `COPYING.NEWLIB`; libgcc: GPL-3.0 with the GCC Runtime Library Exception |
 
 ## GNU C Library and GCC runtime

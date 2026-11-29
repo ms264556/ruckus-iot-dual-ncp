@@ -42,6 +42,8 @@ zigbee_port = 6638     # EZSP in ASH framing, as ser2net would present a serial 
 # and rewrites the IID (host 0, RCP thread_cpc_iid), the border router takes spinel+cpc://; cpcd runs in both modes.
 #thread_cpc = no
 #thread_cpc_iid = 1
+# With the ot-rcp-ble image, Bluetooth stays on beside Thread (relay or border router), both through cpcd.
+#thread_ble = no
 #thread_port = 6640     # 0: no listener
 #thread_allow = 192.168.1.10
 #thread_connect = 127.0.0.1:8883   # outbound stream instead, hello "iotd thread 1"

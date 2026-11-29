@@ -297,7 +297,8 @@ void otbr_tick(uint64_t now)
             O.next_start = now + 5000;
         }
     }
-    if (O.child < 0 && now >= O.next_start) {
+    /* Through cpcd, only once iotd has reached it: otbr-agent gives up at once without it. */
+    if (O.child < 0 && now >= O.next_start && (!O.cpc || link_up())) {
         start(now);
     }
     if (O.child > 0 && now - O.mdnsd_checked_at >= MDNSD_CHECK_MS) {

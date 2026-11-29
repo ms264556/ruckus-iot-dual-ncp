@@ -16,77 +16,6 @@ static void on_signal(int sig)
     stop_flag = 1;
 }
 
-/* The radio runs the OpenThread RCP image: no cpcd, only the UART relay. */
-/* The border router itself on this AP: only otbr-agent's supervision runs. */
-static int run_border_router(const struct config *cfg)
-{
-    LOGI("thread mode: border router on this AP, %s, infrastructure %s (ble and zigbee off)", cfg->thread_uart, cfg->thread_infra);
-    if (cfg->thread_cpc) {
-        cpcd_configure(cfg); /* the RCP sits behind cpcd: iotd supervises it, otbr-agent connects to its socket */
-    }
-    if (otbr_init(cfg) < 0) {
-        return 1;
-    }
-    while (!stop_flag) {
-        uint64_t now = now_ms();
-        if (cfg->thread_cpc) {
-            cpcd_tick(now);
-            link_tick(now);
-        }
-        otbr_tick(now);
-        usleep(200 * 1000);
-    }
-    LOGI("shutting down");
-    otbr_stop();
-    if (cfg->thread_cpc) {
-        link_shutdown();
-        cpcd_stop();
-    }
-    LOGI("stopped");
-    return 0;
-}
-
-static int run_thread(const struct config *cfg)
-{
-    if (cfg->thread_border_router) {
-        return run_border_router(cfg);
-    }
-    LOGI("thread mode: %s relayed on port %d, %d allowed, connect %s (ble and zigbee off)", cfg->thread_uart,
-         cfg->thread_port, cfg->thread_allow.n, cfg->thread_connect[0] ? cfg->thread_connect : "none");
-    if (cfg->thread_cpc) {
-        cpcd_configure(cfg);
-    }
-    if (thread_init(cfg) < 0) {
-        return 1;
-    }
-    struct pollset ps;
-    while (!stop_flag) {
-        if (cfg->thread_cpc) {
-            cpcd_tick(now_ms());
-            link_tick(now_ms());
-        }
-        thread_tick(now_ms());
-        pollset_reset(&ps);
-        thread_poll_add(&ps);
-        if (poll(ps.fds, (nfds_t)ps.n, 100) < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            LOGE("poll: %s", strerror(errno));
-            break;
-        }
-        thread_poll_handle(&ps, now_ms());
-    }
-    LOGI("shutting down");
-    thread_shutdown();
-    if (cfg->thread_cpc) {
-        link_shutdown();
-        cpcd_stop();
-    }
-    LOGI("stopped");
-    return 0;
-}
-
 static void usage(void)
 {
     fprintf(stderr,
@@ -127,7 +56,27 @@ int main(int argc, char **argv)
         }
         LOGW("no %s, using defaults", conf_path);
     }
-    if (!cfg.thread_enabled) {
+    /* What runs: without Thread, Bluetooth and Zigbee through cpcd. With it, the border router or the relay, on the
+     * radio's UART or through cpcd (thread_cpc), and Bluetooth beside it only on the ot-rcp-ble image. */
+    if (cfg.thread_enabled) {
+        if (cfg.thread_ble) {
+            cfg.thread_cpc = true;
+            cfg.thread_cpc_iid = IOTD_RCP_BLE_IID;
+        }
+        cfg.ble_enabled = cfg.ble_enabled && cfg.thread_ble;
+        cfg.zigbee_enabled = false;
+    }
+    bool router = cfg.thread_enabled && cfg.thread_border_router;
+    bool relay = cfg.thread_enabled && !router;
+    bool cpc = !cfg.thread_enabled || cfg.thread_cpc;
+    if (router) {
+        LOGI("thread mode: border router on this AP, %s, infrastructure %s (ble %s, zigbee off)",
+             cpc ? "through cpcd" : cfg.thread_uart, cfg.thread_infra, cfg.ble_enabled ? "on" : "off");
+    } else if (relay) {
+        LOGI("thread mode: %s relayed on port %d, %d allowed, connect %s (ble %s, zigbee off)",
+             cpc ? "cpcd" : cfg.thread_uart, cfg.thread_port, cfg.thread_allow.n,
+             cfg.thread_connect[0] ? cfg.thread_connect : "none", cfg.ble_enabled ? "on" : "off");
+    } else {
         LOGI("iotd starting: ble %s (port %d, connect %s, esphome api %d), zigbee %s (port %d, %d allowed, connect %s), cpcd %s -c %s",
              cfg.ble_enabled ? "on" : "off", cfg.ble_port, cfg.ble_connect[0] ? cfg.ble_connect : "none", cfg.api_port,
              cfg.zigbee_enabled ? "on" : "off", cfg.zigbee_port, cfg.zigbee_allow.n,
@@ -145,10 +94,12 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
-    if (cfg.thread_enabled) {
-        return run_thread(&cfg);
+    if (router && otbr_init(&cfg) < 0) {
+        return 1;
     }
-
+    if (relay && thread_init(&cfg) < 0) {
+        return 1;
+    }
     if (cfg.ble_enabled && ble_init(&cfg) < 0) {
         return 1;
     }
@@ -159,13 +110,17 @@ int main(int argc, char **argv)
     if (cfg.zigbee_enabled && zb_init(&cfg) < 0) {
         return 1;
     }
-    cpcd_configure(&cfg);
+    if (cpc) {
+        cpcd_configure(&cfg);
+    }
 
     struct pollset ps;
     while (!stop_flag) {
         uint64_t now = now_ms();
-        cpcd_tick(now);
-        link_tick(now);
+        if (cpc) {
+            cpcd_tick(now);
+            link_tick(now);
+        }
         if (cfg.ble_enabled) {
             ble_tick(now);
             api_tick(now);
@@ -173,6 +128,12 @@ int main(int argc, char **argv)
         }
         if (cfg.zigbee_enabled) {
             zb_tick(now);
+        }
+        if (router) {
+            otbr_tick(now);
+        }
+        if (relay) {
+            thread_tick(now);
         }
         pollset_reset(&ps);
         if (cfg.ble_enabled) {
@@ -182,6 +143,9 @@ int main(int argc, char **argv)
         }
         if (cfg.zigbee_enabled) {
             zb_poll_add(&ps);
+        }
+        if (relay) {
+            thread_poll_add(&ps);
         }
         int r = poll(ps.fds, (nfds_t)ps.n, 100);
         if (r < 0) {
@@ -200,6 +164,9 @@ int main(int argc, char **argv)
         if (cfg.zigbee_enabled) {
             zb_poll_handle(&ps, now);
         }
+        if (relay) {
+            thread_poll_handle(&ps, now);
+        }
     }
 
     LOGI("shutting down");
@@ -211,8 +178,16 @@ int main(int argc, char **argv)
         api_shutdown();
         ble_shutdown();
     }
-    link_shutdown();
-    cpcd_stop();
+    if (router) {
+        otbr_stop(); /* before cpcd, which it may reach the radio through */
+    }
+    if (relay) {
+        thread_shutdown();
+    }
+    if (cpc) {
+        link_shutdown();
+        cpcd_stop();
+    }
     LOGI("stopped");
     return 0;
 }

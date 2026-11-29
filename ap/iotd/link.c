@@ -45,6 +45,7 @@ static void go_down(uint64_t now, const char *why)
     log_msg(cpcd_restarting() ? LVL_INFO : LVL_WARN, "cpc link down: %s", why);
     ble_link_down();
     zb_link_down();
+    thread_link_down();
     int r = cpc_deinit(&handle);
     if (r != 0) {
         LOGW("cpc_deinit: %d", r);
@@ -85,6 +86,7 @@ void link_shutdown(void)
     if (up) {
         ble_link_down();
         zb_link_down();
+        thread_link_down();
         cpc_deinit(&handle);
         up = false;
     }

@@ -200,6 +200,8 @@ int config_load(struct config *c, const char *path)
             }
         } else if (!strcmp(key, "thread_border_router")) {
             bad = parse_bool(val, &c->thread_border_router);
+        } else if (!strcmp(key, "thread_ble")) {
+            bad = parse_bool(val, &c->thread_ble);
         } else if (!strcmp(key, "thread_infra")) {
             bad = !*val || strlen(val) >= sizeof(c->thread_infra) || strchr(val, '/') != NULL;
             if (!bad) {
