@@ -57,7 +57,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi g++-arm-linux-gnueabi libc6-dev-armel-cross cmake unzip file python3-cryptography
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi g++-arm-linux-gnueabi libc6-dev-armel-cross cmake unzip file python3-cryptography bc
 
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
 
@@ -104,6 +104,9 @@ jobs:
 
       - name: Build the AP border router (otbr-agent, ot-ctl)
         run: scripts/build-otbr.sh
+
+      - name: Build the SPI driver (spidev for ZoneDirector 10.5.1.0.282)
+        run: scripts/build-spidev.sh
 
       - name: Checksums and AP bundle
         run: scripts/package.sh

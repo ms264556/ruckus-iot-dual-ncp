@@ -3,7 +3,8 @@
 ## This repository
 
 Everything committed to this repository (build scripts, `ap/`, `firmware/*.py`, `otbr/*.patch`,
-documentation) is licensed under the MIT licence in [`LICENSE`](LICENSE).
+documentation) is licensed under the MIT licence in [`LICENSE`](LICENSE), except `spidev/`, which comes from
+the Linux kernel and is licensed under the GPL (see "Linux kernel module" below).
 
 ## Licence texts
 
@@ -23,6 +24,7 @@ host:
 | `printf-LICENSE.txt` | the licence header of `third_party/gecko_sdk/util/third_party/printf/printf.c` |
 | `gecko_sdk-License.txt` | `third_party/gecko_sdk/License.txt` (which GSDK files are MSLA and which Zlib) |
 | `cpc-daemon-LICENSE.txt` | `third_party/cpc-daemon/LICENSE` |
+| `GPL-2.0.txt` | `COPYING` of the Linux kernel |
 | `LGPL-2.1.txt`, `GPL-3.0.txt` | `/usr/share/common-licenses/` on the Ubuntu build host |
 | `GCC-Runtime-Library-Exception-3.1.txt` | the exception's text in `/usr/share/doc/gcc-*-base/copyright` on the Ubuntu build host |
 
@@ -43,6 +45,7 @@ release carries them next to the binaries.
 | `iotd`, `ezsp_probe` | this repository, with cpc-daemon's `libcpc` (`scripts/build-ap.sh`) | MIT (this repository), Silicon Labs MSLA (`libcpc`), LGPL-2.1-or-later (glibc), GPL-3.0 with the GCC Runtime Library Exception (libgcc) |
 | `ncpflash`, `spinel_probe` | this repository (`ap/tools`, `scripts/build-ap.sh`) | MIT (this repository), LGPL-2.1-or-later (glibc), GPL-3.0 with the GCC Runtime Library Exception (libgcc) |
 | `start.sh`, `cpcd.conf`, `iotd.conf.example` | this repository | MIT |
+| `spidev-10.5.1.0.282.ko` | `spidev/spidev.c`, with headers of the QSDK kernel (`scripts/build-spidev.sh`) | GPL-2.0 |
 | `ap-armv7.tar.gz` | the AP files above (`scripts/package.sh`) | as for each file it holds |
 
 ## Public-domain code that `ap/iotd/crypto.c` follows
@@ -141,6 +144,14 @@ applies ot-br-posix's `third_party/mDNSResponder/*.patch` and
 | FreeRTOS kernel (Amazon.com, Inc. or its affiliates) | 10.4.3 (GSDK's `util/third_party/freertos`) | `ot-rcp-ble-*.gbl` | MIT, `licenses/FreeRTOS-LICENSE.txt` |
 | CMSIS-RTOS2 wrapper for FreeRTOS (Arm Limited) | GSDK 4.4.0's `util/third_party/freertos/cmsis` | `ot-rcp-ble-*.gbl` | Apache-2.0, `licenses/Apache-2.0.txt` |
 | newlib-nano and libgcc | Arm GNU Toolchain 12.2.rel1 | `dual-ncp-*.gbl`, `ot-rcp-*.gbl` | newlib: the BSD-style licences in its `COPYING.NEWLIB`; libgcc: GPL-3.0 with the GCC Runtime Library Exception |
+
+## Linux kernel module
+
+`spidev-10.5.1.0.282.ko` is `drivers/spi/spidev.c` of Linux 4.4.60 ("Copyright (C) 2006 SWAPP, Andrea Paterniani",
+"Copyright (C) 2007 David Brownell"; GPL-2.0-or-later) with one device tree name added. It is built against the headers of
+the QSDK kernel (https://git.codelinaro.org/clo/qsdk/oss/kernel/linux-msm.git, GPL-2.0; the commit and the one changed
+line are in `scripts/build-spidev.sh`). The complete source is `spidev/`, that script and that kernel commit; the licence
+text is `licenses/GPL-2.0.txt`.
 
 ## GNU C Library and GCC runtime
 

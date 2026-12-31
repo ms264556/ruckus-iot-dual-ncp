@@ -16,6 +16,7 @@ other EZSP host, without the vendor IoT gateway package. The same radio can inst
 | `ezsp_probe` | Diagnostic: queries the Zigbee NCP directly through `cpcd` |
 | `spinel_probe` | Diagnostic: asks a radio running the Thread image for its version and EUI-64 |
 | `otbr-agent`, `ot-ctl`, `mdnsd` | The Thread border router on the AP itself (OpenThread's otbr-agent from the GSDK, its CLI, and Apple's mDNS responder for the border agent and SRP advertising), run by `iotd` with `thread_border_router = yes` |
+| `spidev-10.5.1.0.282.ko` | Kernel module for an R650 on ZoneDirector firmware 10.5.1.0.282, whose kernel has no driver for the radio's SPI bus |
 
 Home Assistant connects to the AP the same way it connects to a network-attached serial
 coordinator: `socket://<ap-address>:6638`.
@@ -61,7 +62,7 @@ gh attestation verify dual-ncp-gsdk4.4.0-efr32mg21.gbl --repo ms264556/ruckus-io
 sha256sum -c SHA256SUMS
 ```
 
-`ap-armv7.tar.gz` contains the AP programs and their configuration files.
+`ap-armv7.tar.gz` contains the AP programs, their configuration files and the kernel module.
 
 ## Building
 
@@ -85,6 +86,7 @@ scripts/build-thread.sh mg12 ot-rcp   # -> out/firmware/ot-rcp-gsdk4.4.0-efr32mg
 scripts/build-thread.sh mg21 ot-rcp-ble   # -> out/firmware/ot-rcp-ble-gsdk4.4.0-efr32mg21.gbl (also mg12, mg21spi)
 scripts/build-ap.sh          # -> out/ap/
 scripts/build-otbr.sh        # -> out/otbr/ (otbr-agent, ot-ctl, mdnsd for running the border router on the AP)
+scripts/build-spidev.sh      # -> out/spidev/ (kernel module for the R650 on ZoneDirector 10.5.1.0.282; needs bc)
 ```
 
 The Gecko SDK submodule is large (several GB with its Git LFS content). `setup-tools.sh` checks
@@ -138,6 +140,10 @@ killall -9 rksiot_gw rksiot_ble rksiot_zb iotd cpcd 2>/dev/null
 /writable/data/bin/start.sh
 ```
 
+On an R650 with ZoneDirector 10.5.1.0.282, load the SPI driver first: `insmod spidev-10.5.1.0.282.ko`. It fits **that
+firmware only**. The kernel checks neither version nor signature, so on another firmware it can take the AP down: load it
+by hand before any start script does.
+
 `start.sh` repeats the vendor-gateway steps, so after a reboot running it again is enough; the
 radio keeps its firmware. Nothing starts `iotd` at boot yet.
 
@@ -171,7 +177,7 @@ Interfaces, configuration and behaviour are described in [`ap/README.md`](ap/REA
 ## Licences
 
 The scripts, `iotd`, `ncpflash`, `ezsp_probe` and documentation in this repository are MIT
-licensed. The firmware image and `cpcd` are built from Silicon Labs software under the Silicon
+licensed. `spidev/` and the module built from it are GPL-2.0. The firmware image and `cpcd` are built from Silicon Labs software under the Silicon
 Labs Master Software License Agreement, which allows binary distribution for use with Silicon Labs
 devices. See [`NOTICE.md`](NOTICE.md).
 
