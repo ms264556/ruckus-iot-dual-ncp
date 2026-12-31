@@ -707,7 +707,12 @@ static int spi_bl_present(void)
             usleep(300000);
             continue;
         }
-        return 0;
+        if (n <= 0) {
+            return 0;
+        }
+        /* The radio can start its reset indication in the middle of a byte (0xe0 0x09 0xa7), about once in nine resets
+         * on an R650: ask again. */
+        usleep(300000);
     }
     return 0;
 }
