@@ -78,7 +78,7 @@ git clone --recurse-submodules --shallow-submodules https://github.com/ms264556/
 cd ruckus-iot-dual-ncp
 
 scripts/setup-tools.sh       # pinned slc-cli, Java 21, Python pack, Arm GNU 12.2.rel1, pygbl -> .tools/
-make -C ap test              # ASH codec unit test
+make -C ap test              # unit tests: ASH codec, crypto, scanner set-up
 scripts/build-firmware.sh mg21   # -> out/firmware/dual-ncp-gsdk4.4.0-efr32mg21.gbl
 scripts/build-firmware.sh mg12   # -> out/firmware/dual-ncp-gsdk4.4.0-efr32mg12.gbl
 scripts/build-thread.sh mg21 ot-rcp   # -> out/firmware/ot-rcp-gsdk4.4.0-efr32mg21.gbl

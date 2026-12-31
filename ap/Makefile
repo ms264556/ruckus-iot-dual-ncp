@@ -1,7 +1,7 @@
 # AP-side programs, cross-built as static ARMv7 binaries.
 #
 #   make CPC_INC=<cpc-daemon>/lib CPC_LIB=<build>/libcpc.a     iotd, ncpflash, ezsp_probe
-#   make test                                                  ASH codec unit test (native gcc)
+#   make test                                                  ASH codec, crypto and scanner set-up tests (native gcc)
 #
 # scripts/build-ap.sh builds cpc-daemon first and passes the paths.
 
@@ -31,12 +31,17 @@ tools/spinel_probe: tools/spinel_probe.c
 tools/ezsp_probe: tools/ezsp_probe.c
 	$(CC) -static $(CFLAGS) $(EXTRA_CFLAGS) -I$(CPC_INC) -o $@ $< $(CPC_LIB) -lpthread
 
-test: test/ash_codec_test test/crypto_vectors
+test: test/ash_codec_test test/ble_setup_test test/crypto_vectors
 	./test/ash_codec_test
+	./test/ble_setup_test
 	python3 test/crypto_test.py test/crypto_vectors
 
 test/ash_codec_test: test/ash_codec_test.c iotd/ash_codec.c iotd/ash_codec.h
 	$(HOSTCC) $(CFLAGS) -Iiotd -o $@ test/ash_codec_test.c iotd/ash_codec.c
+
+# ble.c against a radio that loses, delays or repeats answers (needs sl_cpc.h for iotd.h).
+test/ble_setup_test: test/ble_setup_test.c iotd/ble.c iotd/net.c $(IOTD_HDRS)
+	$(HOSTCC) $(CFLAGS) -Iiotd -I$(CPC_INC) -o $@ test/ble_setup_test.c iotd/net.c
 
 test/crypto_vectors: test/crypto_vectors.c iotd/crypto.c iotd/crypto.h
 	$(HOSTCC) $(CFLAGS) -Iiotd -o $@ test/crypto_vectors.c iotd/crypto.c
@@ -46,6 +51,6 @@ test/api_harness: test/api_harness.c iotd/api.c iotd/mdns.c iotd/crypto.c iotd/n
 	$(HOSTCC) $(CFLAGS) -Iiotd -I$(CPC_INC) -o $@ test/api_harness.c iotd/api.c iotd/mdns.c iotd/crypto.c iotd/net.c iotd/log.c iotd/config.c
 
 clean:
-	rm -f iotd/iotd tools/ncpflash tools/ezsp_probe tools/spinel_probe test/ash_codec_test test/crypto_vectors test/api_harness
+	rm -f iotd/iotd tools/ncpflash tools/ezsp_probe tools/spinel_probe test/ash_codec_test test/ble_setup_test test/crypto_vectors test/api_harness
 
 .PHONY: all test clean

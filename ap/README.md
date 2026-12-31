@@ -24,7 +24,7 @@ ARMv7 binary with no dependencies beyond the statically linked `libcpc`.
 | `start.sh` | stops the vendor IoT gateway and starts `iotd` |
 | `cpcd.conf` | `cpcd` configuration for the radio's UART |
 | `iotd.conf.example` | `iotd` configuration |
-| `test/` | ASH codec unit test and crypto checks (`make test`), BLE stream, ASH and ESPHome API test clients, an API test host |
+| `test/` | ASH codec and scanner set-up unit tests and crypto checks (`make test`), BLE stream, ASH and ESPHome API test clients, an API test host |
 
 Build with `scripts/build-ap.sh` from the repository root.
 
@@ -218,7 +218,7 @@ client is connected, the client's connection is closed and the host reconnects.
 ## Testing
 
 ```bash
-make -C ap test                                                   # ASH codec, vectors from bellows
+make -C ap test                                                   # ASH codec, crypto, scanner set-up
 python3 ap/test/ble_stream.py <ap-address> --seconds 30 --quiet   # advertisement summary
 python3 ap/test/ash_hold.py <ap-address>                          # RST/RSTACK and connection hold
 

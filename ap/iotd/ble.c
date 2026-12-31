@@ -63,6 +63,12 @@
 #define HCI_STATUS_UNKNOWN_COMMAND  0x01
 #define HCI_COMMAND_TIMEOUT_MS      2000
 
+/* The scanner's set-up over BGAPI: one command at a time, each sent after the radio answered the previous one. More at
+ * once can lose one, and a lost scanner_start leaves the radio silent. */
+static const uint32_t scan_steps[] = { CMD_SYSTEM_GET_VERSION, CMD_SCANNER_STOP, CMD_SCANNER_SET_PARAMETERS, CMD_SCANNER_START };
+#define SCAN_STEPS                  ((int)(sizeof(scan_steps) / sizeof(scan_steps[0])))
+#define SCAN_COMMAND_TIMEOUT_MS     2000
+
 #define MAX_CLIENTS      16
 #define CLIENT_BUF       (128 * 1024)
 #define EP_RETRY_MS      500
@@ -87,6 +93,8 @@ static struct {
     uint16_t scan_window;        /* SCAN_WINDOW_* */
     bool scan_paused;            /* ble_scan_pause: no scan is set up until ble_scan_resume */
     int stops_pending;           /* scanner_stop commands the radio has not answered */
+    int scan_step;               /* index into scan_steps of the command awaiting its answer; -1: none */
+    uint64_t scan_sent_at;
     bool hci;                    /* thread_ble: HCI on endpoint 14 instead of BGAPI on endpoint 2 */
     int hci_step;                /* index into the set-up sequence; -1: scanning (or not started) */
     bool hci_legacy;             /* the controller refused the extended scan commands */
@@ -133,20 +141,53 @@ static void scan_stop(void)
     }
 }
 
-static void scan_setup(void)
+static void scan_send_step(uint64_t now)
+{
+    B.scan_sent_at = now;
+    switch (scan_steps[B.scan_step]) {
+    case CMD_SCANNER_STOP:
+        scan_stop(); /* harmless if not scanning */
+        break;
+    case CMD_SCANNER_SET_PARAMETERS: {
+        uint8_t p[5] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8,
+                         B.scan_window & 0xFF, B.scan_window >> 8 };
+        bgapi_send(CMD_SCANNER_SET_PARAMETERS, p, sizeof(p));
+        break;
+    }
+    case CMD_SCANNER_START: {
+        uint8_t s[2] = { SCAN_PHY_1M, SCAN_DISCOVER_OBSERVE };
+        bgapi_send(CMD_SCANNER_START, s, sizeof(s));
+        break;
+    }
+    default:
+        bgapi_send(scan_steps[B.scan_step], NULL, 0);
+        break;
+    }
+}
+
+static void scan_setup(uint64_t now)
 {
     if (B.scan_paused) {
         return;
     }
     LOGI("ble: configuring scanner: active, 1M PHY, interval %u window %u (x0.625 ms), observation",
          SCAN_INTERVAL, B.scan_window);
-    bgapi_send(CMD_SYSTEM_GET_VERSION, NULL, 0);
-    scan_stop(); /* harmless if not scanning */
-    uint8_t p[5] = { SCAN_MODE_ACTIVE, SCAN_INTERVAL & 0xFF, SCAN_INTERVAL >> 8,
-                     B.scan_window & 0xFF, B.scan_window >> 8 };
-    bgapi_send(CMD_SCANNER_SET_PARAMETERS, p, sizeof(p));
-    uint8_t s[2] = { SCAN_PHY_1M, SCAN_DISCOVER_OBSERVE };
-    bgapi_send(CMD_SCANNER_START, s, sizeof(s));
+    B.stops_pending = 0;
+    B.scan_step = 0;
+    scan_send_step(now);
+}
+
+/* The radio answered a command: send the next one of the set-up. */
+static void scan_answered(uint64_t now, uint32_t id)
+{
+    if (B.scan_step < 0 || scan_steps[B.scan_step] != id) {
+        return;
+    }
+    if (++B.scan_step == SCAN_STEPS) {
+        B.scan_step = -1;
+        return;
+    }
+    scan_send_step(now);
 }
 
 void ble_scan_pause(void)
@@ -155,6 +196,7 @@ void ble_scan_pause(void)
         return;
     }
     B.scan_paused = true;
+    B.scan_step = -1;
     scan_stop();
 }
 
@@ -170,7 +212,7 @@ void ble_scan_resume(void)
     }
     B.scan_paused = false;
     if (B.ep_open) {
-        scan_setup();
+        scan_setup(now_ms());
     }
 }
 
@@ -312,6 +354,7 @@ static void ep_close(void)
         cpc_close_endpoint(&B.ep);
         B.ep_open = false;
         B.ep_fd = -1;
+        B.scan_step = -1;
     }
 }
 
@@ -339,7 +382,7 @@ static void ep_try_open(uint64_t now)
     if (B.hci) {
         hci_setup(now);
     } else {
-        scan_setup();
+        scan_setup(now);
     }
 }
 
@@ -349,6 +392,7 @@ int ble_init(const struct config *c)
     B.hci = c->thread_enabled && c->thread_ble;
     B.scan_window = c->zigbee_enabled || c->thread_enabled ? SCAN_WINDOW_SHARED : SCAN_WINDOW_ALONE;
     B.hci_step = -1;
+    B.scan_step = -1;
     B.ep_fd = -1;
     B.listen_idx = -1;
     B.ep_idx = -1;
@@ -459,7 +503,7 @@ static void handle_message(uint64_t now, uint32_t id, const uint8_t *p, size_t l
             LOGI("ble: system_boot");
         }
         B.stops_pending = 0;
-        scan_setup();
+        scan_setup(now);
         break;
     case EVT_SCANNER_LEGACY_REPORT:
         /* flags(1) addr(6) addr_type(1) bonding(1) rssi(1) channel(1) target(6) target_type(1) data(1+n) */
@@ -489,6 +533,7 @@ static void handle_message(uint64_t now, uint32_t id, const uint8_t *p, size_t l
             LOGI("ble: NCP Bluetooth stack %u.%u.%u build %u", p[2] | (p[3] << 8), p[4] | (p[5] << 8),
                  p[6] | (p[7] << 8), p[8] | (p[9] << 8));
         }
+        scan_answered(now, id);
         break;
     case CMD_SCANNER_SET_PARAMETERS:
     case CMD_SCANNER_START:
@@ -506,6 +551,7 @@ static void handle_message(uint64_t now, uint32_t id, const uint8_t *p, size_t l
         } else {
             LOGW("ble: %s status 0x%04x", what, st);
         }
+        scan_answered(now, id);
         break;
     }
     default:
@@ -674,6 +720,11 @@ void ble_tick(uint64_t now)
         LOGW("ble: HCI command 0x%04x not completed in %d ms, setting the controller up again", B.hci_pending,
              HCI_COMMAND_TIMEOUT_MS);
         hci_setup(now);
+    }
+    if (B.ep_open && B.scan_step >= 0 && now - B.scan_sent_at >= SCAN_COMMAND_TIMEOUT_MS) {
+        LOGW("ble: BGAPI command 0x%08x not answered in %d ms, setting the scanner up again", scan_steps[B.scan_step],
+             SCAN_COMMAND_TIMEOUT_MS);
+        scan_setup(now);
     }
     uplink_tick(&B.up, now);
     if (B.stats_at == 0) {

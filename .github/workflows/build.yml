@@ -70,7 +70,7 @@ jobs:
       - name: Set up tools
         run: scripts/setup-tools.sh
 
-      - name: Unit tests (ASH codec; crypto against Python cryptography)
+      - name: Unit tests (ASH codec; scanner set-up; crypto against Python cryptography)
         run: make -C ap test
 
       - name: Build firmware (EFR32MG21)
